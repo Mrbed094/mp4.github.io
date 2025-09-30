@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<!doctype html>
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Convertidor MP4 → MP3 (cliente)</title>
+  <style>
+    body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial;display:flex;min-height:100vh;align-items:center;justify-content:center;background:#f6f7fb}
+    .card{width:720px;max-width:95%;background:white;padding:1.25rem;border-radius:12px;box-shadow:0 6px 24px rgba(11,22,60,0.08)}
+    h1{font-size:1.2rem;margin:0 0 .5rem}
+    p{margin:.25rem 0;color:#444}
+    input[type=file]{display:block;margin:.5rem 0}
+    button{background:#2563eb;color:white;border:none;padding:.6rem .9rem;border-radius:8px;cursor:pointer}
+    button[disabled]{opacity:.5;cursor:not-allowed}
+    progress{width:100%;height:12px}
+    .row{display:flex;gap:.5rem;align-items:center}
+    .small{font-size:.85rem;color:#666}
+    a.download{display:inline-block;margin-top:.5rem}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Convierte un archivo MP4 a MP3</h1>
+    <p class="small">Selecciona un archivo <strong>.mp4</strong>, convierte a <strong>.mp3</strong> y descarga el MP3 resultante.</p>
+
+    <input id="file" type="file" accept="video/*,audio/*" />
+    <div class="row">
+      <button id="convert">Convertir a MP3</button>
+      <button id="cancel" style="display:none">Cancelar</button>
+    </div>
+
+    <div style="margin-top:.75rem">
+      <label class="small">Progreso:</label>
+      <progress id="progress" value="0" max="1"></progress>
+      <div id="log" class="small"></div>
+    </div>
+
+    <div id="result" style="margin-top:1rem"></div>
+
+    <p class="small" style="margin-top:.8rem">Nota: la conversión se realiza en tu navegador. Archivos grandes pueden tardar y consumir memoria. No se sube nada a servidores.</p>
+  </div>
+
+  <!-- Cargamos la versión distribuida de @ffmpeg/ffmpeg -->
+  <script src="https://unpkg.com/@ffmpeg/ffmpeg@0.11.12/dist/ffmpeg.min.js"></script>
+  <script>
+    const { createFFmpeg, fetchFile } = FFmpeg;
+    const ffmpeg = createFFmpeg({ log: false });
+
+    const fileInput = document.getElementById('file');
+    const convertBtn = document.getElementById('convert');
+    const cancelBtn = document.getElementById('cancel');
+    const progressEl = document.getElementById('progress');
+    const logEl = document.getElementById('log');
+    const resultEl = document.getElementById('result');
+
+    let isConverting = false;
+    let cancelled = false;
+
+    function log(text){ logEl.textContent = text; }
+
+    async function ensureFFmpeg(){
+      if (!ffmpeg.isLoaded()){
+        log('Cargando FFmpeg (WASM)...');
+        await ffmpeg.load();
+      }
+    }
+
+    ffmpeg.setProgress(({ ratio }) => {
+      progressEl.value = ratio;
+      log(`Progreso: ${(ratio*100).toFixed(1)}%`);
+    });
+
+    convertBtn.addEventListener('click', async ()=>{
+      const file = fileInput.files && fileInput.files[0];
+      if (!file){ alert('Selecciona un archivo .mp4 (o video) primero.'); return; }
+      if (isConverting) return;
+
+      isConverting = true; cancelled = false; convertBtn.disabled = true; cancelBtn.style.display = 'inline-block'; resultEl.innerHTML = '';
+
+      try{
+        await ensureFFmpeg();
+
+        const inName = 'input.' + (file.name.split('.').pop() || 'mp4');
+        const outName = 'output.mp3';
+
+        log('Leyendo archivo...');
+        const data = await fetchFile(file);
+        ffmpeg.FS('writeFile', inName, data);
+
+        log('Convirtiendo a MP3... esto puede tardar según el tamaño y tu equipo');
+        // -vn quita el video, -ac 2 fuerza estéreo, -q:a 2 calidad alta variable
+        await ffmpeg.run('-i', inName, '-vn', '-ac', '2', '-q:a', '2', outName);
+
+        log('Preparando descarga...');
+        const mp3Data = ffmpeg.FS('readFile', outName);
+        const blob = new Blob([mp3Data.buffer], { type: 'audio/mpeg' });
+        const url = URL.createObjectURL(blob);
+
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = (file.name.replace(/\.[^/.]+$/, '') || 'audio') + '.mp3';
+        a.textContent = 'Descargar MP3';
+        a.className = 'download';
+
+        resultEl.appendChild(a);
+        log('Listo — descarga disponible');
+
+        // liberar memoria en FFmpeg FS
+        try{ ffmpeg.FS('unlink', inName); ffmpeg.FS('unlink', outName); }catch(e){}
+
+      }catch(err){
+        if (cancelled) log('Conversión cancelada.'); else log('Error: ' + (err.message || err));
+        console.error(err);
+      }finally{
+        isConverting = false; convertBtn.disabled = false; cancelBtn.style.display = 'none'; progressEl.value = 0;
+      }
+    });
+
+    cancelBtn.addEventListener('click', ()=>{
+      if (!isConverting) return;
+      cancelled = true;
+      // No hay cancelación nativa en ffmpeg.wasm; simplemente informamos al usuario y reiniciamos UI
+      log('Cancelado por el usuario — refresca la página si el proceso no responde.');
+      convertBtn.disabled = false; cancelBtn.style.display = 'none'; isConverting = false; progressEl.value = 0;
+    });
+
+    // mejora UX: arrastrar y soltar
+    ['dragenter','dragover','dragleave','drop'].forEach(ev=>{
+      document.addEventListener(ev,e=>{ if(ev==='drop'){e.preventDefault(); const f = e.dataTransfer.files[0]; if(f) fileInput.files = e.dataTransfer.files; } else e.preventDefault(); });
+    });
+  </script>
+</body>
+</html>
